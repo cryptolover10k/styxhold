@@ -40,22 +40,24 @@ Every request is checked against all rules; each check reports pass / hold /
 flag with a human-readable reason.
 
 1. **Three-way match · purchase order** — PO must exist and belong to the vendor. No PO, no payment.
-2. **Three-way match · amount** — invoice amount must equal PO amount exactly.
-3. **Three-way match · delivery** — delivery note must exist, reference the same PO, and confirm receipt of at least the invoiced value.
+2. **Three-way match · amount** — invoice amount must equal PO amount exactly, in NGN; a currency mismatch holds.
+3. **Three-way match · delivery** — delivery note must exist, reference the same PO and vendor, and confirm receipt of at least the invoiced value.
 4. **Vendor master** — vendor must already be onboarded. New vendors are verified before any payment, never from an invoice.
-5. **Bank details vs vendor master** — pay-to account must equal the account on file. Any change **holds** the payment and generates a callback script: call the contact at the number recorded *before* the request arrived, never the number in the email; ask them to state the expected account's last 4 digits without being read the new number first.
-6. **Sender domain** — lookalike domains (edit distance ≤ 2, or containing the vendor's domain stem) hold; other mismatches flag.
-7. **Duplicate check** — exact invoice-number repeat holds; near-duplicates (same vendor + amount, invoice number off by one character, or same day) hold.
-8. **Split-invoice pattern** — same-vendor requests on one day that are each under the approval threshold but together over it hold.
-9. **Urgency / secrecy language** — pressure phrases flag. Pressure is treated as a fraud signal, never a reason to skip a check.
+5. **Bank details vs vendor master** — pay-to account (digits-only comparison, so spaced/dashed writing matches) and bank name must equal what is on file; the same number at a different bank is a different account. Any change **holds** the payment and generates a callback script: call the contact at the number recorded *before* the request arrived, never the number in the email; ask them to state the expected account's last 4 digits without being read the new number first.
+6. **Sender domain** — lookalike domains hold (edit distance ≤ 2, vendor stem, homoglyph folding, punycode labels, vendor domain as a subdomain of another domain); the domain on file and its subdomains pass; unrelated domains flag; missing/malformed sender holds.
+7. **Duplicate check** — exact invoice-number repeat holds (case/punctuation-insensitive, vendor name normalised); near-duplicates (invoice number off by one character, amount within max(₦1,000, 1%)) hold.
+8. **Split-invoice pattern** — same-vendor requests on one day that are each under the approval threshold but together over it hold. A large legitimate peer above the threshold does not trigger it.
+9. **Urgency / secrecy language** — pressure phrases flag, matched after normalising hyphens/curly apostrophes. Pressure is treated as a fraud signal, never a reason to skip a check.
 
 Clean payments above the approval threshold (₦5,000,000 in the demo) are not
 held, but require a second approver (`pending_approval`).
 
 **Release / separation of duties** (`release()` in `lib/policy.ts`): a held
-payment needs a callback verifier **and** a second approver, and
-requester ≠ verifier ≠ approver, enforced in code. One person cannot push a
-held payment through alone — the UI lets you try, and the engine refuses.
+payment needs a callback verifier **and** a second approver, both on the
+desk roster, and requester ≠ verifier ≠ approver, enforced in code with
+identity normalised (case, spacing, role suffix) and the decision bound to
+the request. One person cannot push a held payment through alone, even
+under a name variant — the UI lets you try, and the engine refuses.
 
 ## Adversary suite
 
@@ -73,9 +75,12 @@ from the test run and the in-app scoreboard — never hardcoded.
 
 Per decision: records for request, decision (with every policy check and
 reason), and release if any. Each record hash-chains to the previous
-(SHA-256 over canonical JSON); the chain head is signed with Ed25519. Verify
-recomputes the chain and checks the signature; editing any field (the UI has
-a tamper button) makes verification fail.
+(SHA-256 over canonical JSON); the chain head together with pack metadata
+(createdAt, requestId, synthetic label) is signed with Ed25519. Verify
+recomputes the chain, enforces record count/order/types, and checks the
+signature; editing any field (the UI has a tamper button) makes verification
+fail. The evidence API re-evaluates the request server-side and re-derives
+any release, so it will not sign a client-supplied fake decision or release.
 
 ## Judge journey (~2 minutes)
 
@@ -109,11 +114,24 @@ fully with none of them set. No key is ever committed or logged.
   emails; messy real-world PDFs/OCR are out of scope for phase 1. The model
   adapter exists for that, behind env vars, and is untested until a key is
   configured.
-- **Duplicate/split detection** only sees history the desk is given; a
-  production version needs the full payment ledger.
+- **Duplicate/split detection** only sees history the desk is given, and the
+  split rule is same-day only; a production version needs the full payment
+  ledger.
+- **Release roster is seeded.** Verifier/approver must be on the demo desk
+  roster (`PEOPLE` in `lib/data.ts`); production needs a real directory.
+- An unrelated (non-lookalike) sender domain **flags** a clean payment
+  rather than holding it, by design.
 
-## Acceptance evidence (phase 1)
+## Acceptance evidence (measured 2026-12-26)
 
-- `npm test` — policy, release/SoD, adversary, intake and evidence tests.
+- `npm test` — **142/142 passed**: 16 core tests (policy, release/SoD,
+  adversary, intake, evidence) + 126-scenario hardening batch
+  (`tests/scenarios.test.ts`).
+- Scenario batch: **83/126 on first run → 126/126 after fixes**; 43 failures
+  found and fixed across policy, intake, evidence and the evidence API.
+  Categories, findings and fixes: [`docs/scenarios.md`](docs/scenarios.md).
+- Adversary suite: **12/12 attacks held, 3/3 controls correct, 0 false
+  holds**, measured from runs of the real engine.
 - `npm run build` — production build succeeds.
-- UI screenshot in `shots/` for look approval before any deploy/push.
+- Live at https://styxhold.govmind.xyz, verified logged-out (home, intake
+  attack held, evidence verify/tamper, favicon/OG).

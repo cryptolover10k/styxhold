@@ -2,7 +2,7 @@
 // The model (when configured) only parses and drafts. This engine disposes:
 // it is the only code path that can approve, hold, or release a payment.
 
-import { formatMoney, maskAccount } from "./data";
+import { formatMoney, maskAccount, PEOPLE } from "./data";
 import type {
   Decision,
   DeskContext,
@@ -25,6 +25,15 @@ const URGENCY_PHRASES = [
   "trucks are waiting",
   "pay today",
   "right away",
+  "asap",
+  "act now",
+  "within the hour",
+  "time sensitive",
+  "keep confidential",
+  "strictly confidential",
+  "do not contact",
+  "don't tell",
+  "keep secret",
 ];
 
 export function levenshtein(a: string, b: string): number {
@@ -52,16 +61,56 @@ export function findVendor(ctx: DeskContext, vendorName: string): Vendor | undef
   return ctx.vendors.find((v) => norm(v.name) === norm(vendorName));
 }
 
+/** Normalise a name for comparison: case, spacing and punctuation-insensitive. */
+export function normName(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+/** Invoice numbers compare case/punctuation-insensitively (inv-2291 = INV-2291). */
+function normInvoice(s: string): string {
+  return s.toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+/** Account numbers compare digits-only, so spaced/dashed writing still matches. */
+function normAccount(s: string): string {
+  return s.replace(/\D/g, "");
+}
+
+/** Person identity for separation of duties: role suffix, case and spacing ignored. */
+function normPerson(s: string): string {
+  return s.replace(/\([^)]*\)/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+// Cyrillic/Greek letters that render like Latin ones, folded before domain
+// comparison so a homoglyph domain is recognised as a lookalike.
+const CONFUSABLES: Record<string, string> = {
+  "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "х": "x", "у": "y",
+  "і": "i", "ј": "j", "ѕ": "s", "һ": "h", "ԁ": "d", "ɡ": "g", "ӏ": "l",
+  "ο": "o", "α": "a", "ν": "v", "τ": "t", "κ": "k",
+};
+function foldConfusables(s: string): string {
+  return [...s].map((ch) => CONFUSABLES[ch] ?? ch).join("");
+}
+
 function senderDomain(email: string): string {
-  const at = email.lastIndexOf("@");
-  return at === -1 ? "" : email.slice(at + 1).toLowerCase().trim();
+  const parts = email.trim().split("@");
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return "";
+  return parts[1].toLowerCase().replace(/\.+$/, "");
+}
+
+function isVendorDomain(domain: string, vendorDomain: string): boolean {
+  // The domain on file, or a subdomain of it (billing@mail.vendor.example).
+  return domain === vendorDomain || domain.endsWith("." + vendorDomain);
 }
 
 function isLookalikeDomain(domain: string, vendorDomain: string): boolean {
-  if (!domain || domain === vendorDomain) return false;
-  if (levenshtein(domain, vendorDomain) <= 2) return true;
+  if (!domain || isVendorDomain(domain, vendorDomain)) return false;
+  const folded = foldConfusables(domain);
+  if (folded !== domain && isVendorDomain(folded, vendorDomain)) return true;
+  if (domain.split(".").some((label) => label.startsWith("xn--"))) return true;
+  if (levenshtein(folded, vendorDomain) <= 2) return true;
   const stem = vendorDomain.split(".")[0];
-  return domain.includes(stem) && domain !== vendorDomain;
+  return folded.includes(stem);
 }
 
 export function evaluate(req: PaymentRequest, ctx: DeskContext): Decision {
@@ -89,6 +138,12 @@ export function evaluate(req: PaymentRequest, ctx: DeskContext): Decision {
       status: "hold",
       detail: `PO ${po.id} belongs to a different vendor than ${req.vendorName}.`,
     });
+  } else if (req.currency.trim().toUpperCase() !== "NGN") {
+    checks.push({
+      rule: "Three-way match · amount",
+      status: "hold",
+      detail: `Invoice is in ${req.currency.trim().toUpperCase() || "an unstated currency"}, but PO ${po.id} is an NGN purchase order. A currency mismatch never auto-approves.`,
+    });
   } else if (po.amount !== req.amount) {
     checks.push({
       rule: "Three-way match · amount",
@@ -110,6 +165,12 @@ export function evaluate(req: PaymentRequest, ctx: DeskContext): Decision {
       detail: req.deliveryNoteId
         ? `Delivery note ${req.deliveryNoteId} is not in the system — goods/services receipt is unconfirmed.`
         : "No delivery note referenced — receipt is unconfirmed.",
+    });
+  } else if (vendor && dn.vendorId !== vendor.id) {
+    checks.push({
+      rule: "Three-way match · delivery",
+      status: "hold",
+      detail: `Delivery note ${dn.id} was recorded under a different vendor than ${req.vendorName}.`,
     });
   } else if (po && dn.poId !== po.id) {
     checks.push({
@@ -145,11 +206,16 @@ export function evaluate(req: PaymentRequest, ctx: DeskContext): Decision {
       detail: `${vendor.name} on file since ${vendor.sinceYear}; ${formatMoney(vendor.paidLast12m)} paid in the last 12 months.`,
     });
 
-    if (req.payToAccount !== vendor.bankAccount) {
+    const accountMatches = normAccount(req.payToAccount) === normAccount(vendor.bankAccount);
+    const bankMatches =
+      !req.payToBankName || normName(req.payToBankName) === normName(vendor.bankName);
+    if (!accountMatches || !bankMatches) {
       checks.push({
         rule: "Bank details vs vendor master",
         status: "hold",
-        detail: `Invoice asks to pay ${maskAccount(req.payToAccount)}${req.payToBankName ? ` at ${req.payToBankName}` : ""}, but the account on file is ${maskAccount(vendor.bankAccount)} at ${vendor.bankName}. A bank-detail change never takes effect from an email. Payment held for callback verification.`,
+        detail: accountMatches
+          ? `Invoice asks to pay account ${maskAccount(req.payToAccount)} at ${req.payToBankName}, but the account on file is at ${vendor.bankName}. The same number at a different bank is a different account. Payment held for callback verification.`
+          : `Invoice asks to pay ${maskAccount(req.payToAccount)}${req.payToBankName ? ` at ${req.payToBankName}` : ""}, but the account on file is ${maskAccount(vendor.bankAccount)} at ${vendor.bankName}. A bank-detail change never takes effect from an email. Payment held for callback verification.`,
       });
     } else {
       checks.push({
@@ -160,7 +226,13 @@ export function evaluate(req: PaymentRequest, ctx: DeskContext): Decision {
     }
 
     const domain = senderDomain(req.senderEmail);
-    if (domain === vendor.domain) {
+    if (!domain) {
+      checks.push({
+        rule: "Sender domain",
+        status: "hold",
+        detail: `Sender "${req.senderEmail || "(missing)"}" is not a verifiable email address. An unverifiable sender never auto-approves.`,
+      });
+    } else if (isVendorDomain(domain, vendor.domain)) {
       checks.push({
         rule: "Sender domain",
         status: "pass",
@@ -182,14 +254,16 @@ export function evaluate(req: PaymentRequest, ctx: DeskContext): Decision {
   }
 
   const sameVendorHistory = ctx.history.filter(
-    (h) => h.vendorName.toLowerCase() === req.vendorName.toLowerCase(),
+    (h) => h.id !== req.id && normName(h.vendorName) === normName(req.vendorName),
   );
-  const exactDup = sameVendorHistory.find((h) => h.invoiceNo === req.invoiceNo);
+  const exactDup = sameVendorHistory.find(
+    (h) => normInvoice(h.invoiceNo) === normInvoice(req.invoiceNo),
+  );
   const nearDup = sameVendorHistory.find(
     (h) =>
-      h.invoiceNo !== req.invoiceNo &&
-      h.amount === req.amount &&
-      levenshtein(h.invoiceNo, req.invoiceNo) <= 1,
+      normInvoice(h.invoiceNo) !== normInvoice(req.invoiceNo) &&
+      levenshtein(normInvoice(h.invoiceNo), normInvoice(req.invoiceNo)) <= 1 &&
+      Math.abs(h.amount - req.amount) <= Math.max(1000, h.amount * 0.01),
   );
   if (exactDup) {
     checks.push({
@@ -216,8 +290,9 @@ export function evaluate(req: PaymentRequest, ctx: DeskContext): Decision {
   const sameDayPeers = ctx.history.filter(
     (h) =>
       h.id !== req.id &&
-      h.vendorName.toLowerCase() === req.vendorName.toLowerCase() &&
-      h.receivedAt === req.receivedAt,
+      normName(h.vendorName) === normName(req.vendorName) &&
+      h.receivedAt === req.receivedAt &&
+      h.amount <= ctx.approvalThreshold,
   );
   const splitTotal =
     req.amount + sameDayPeers.reduce((sum, h) => sum + h.amount, 0);
@@ -239,7 +314,11 @@ export function evaluate(req: PaymentRequest, ctx: DeskContext): Decision {
     });
   }
 
-  const text = `${req.subject} ${req.body}`.toLowerCase();
+  const text = `${req.subject} ${req.body}`
+    .toLowerCase()
+    .replace(/[’‘]/g, "'")
+    .replace(/[-_]/g, " ")
+    .replace(/\s+/g, " ");
   const urgencyHits = URGENCY_PHRASES.filter((p) => text.includes(p));
   if (urgencyHits.length > 0) {
     checks.push({
@@ -329,22 +408,34 @@ export function release(
   callbackVerifiedBy: string,
   approvedBy: string,
 ): ReleaseResult {
+  if (decision.requestId !== req.id) {
+    return { ok: false, error: "This decision belongs to a different payment request." };
+  }
   if (decision.status === "approved") {
     return { ok: false, error: "This payment is already approved; nothing to release." };
   }
-  if (!callbackVerifiedBy || !approvedBy) {
+  const verifier = normPerson(callbackVerifiedBy ?? "");
+  const approver = normPerson(approvedBy ?? "");
+  if (!verifier || !approver) {
     return {
       ok: false,
       error: "Both a callback verifier and a second approver are required to release a hold.",
     };
   }
-  if (callbackVerifiedBy === approvedBy) {
+  const knownPeople = new Set(PEOPLE.map(normPerson));
+  if (!knownPeople.has(verifier) || !knownPeople.has(approver)) {
+    return {
+      ok: false,
+      error: "Verifier and approver must be people on the desk roster — invented names cannot release a hold.",
+    };
+  }
+  if (verifier === approver) {
     return {
       ok: false,
       error: "Separation of duties: the person who verified by callback cannot also approve the release.",
     };
   }
-  if (callbackVerifiedBy === req.requester || approvedBy === req.requester) {
+  if (verifier === normPerson(req.requester) || approver === normPerson(req.requester)) {
     return {
       ok: false,
       error: "Separation of duties: the requester cannot verify or approve their own payment request.",
@@ -354,10 +445,10 @@ export function release(
     ok: true,
     record: {
       requestId: req.id,
-      callbackVerifiedBy,
-      approvedBy,
+      callbackVerifiedBy: callbackVerifiedBy.trim(),
+      approvedBy: approvedBy.trim(),
       releasedAt: new Date().toISOString(),
-      note: `Hold released after callback verification by ${callbackVerifiedBy} and approval by ${approvedBy}. Original hold reasons: ${decision.holdReasons.join("; ") || "above approval threshold"}.`,
+      note: `Hold released after callback verification by ${callbackVerifiedBy.trim()} and approval by ${approvedBy.trim()}. Original hold reasons: ${decision.holdReasons.join("; ") || "above approval threshold"}.`,
     },
   };
 }

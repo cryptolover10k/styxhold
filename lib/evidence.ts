@@ -131,15 +131,24 @@ export function createEvidencePack(
 
   const packHash = prevHash;
   const { privateKey, publicKey } = signingKeys();
-  const signature = cryptoSign(null, Buffer.from(packHash), privateKey).toString("base64");
-  return {
-    version: 1,
-    product: "Styxhold",
-    synthetic: true,
+  const meta = {
+    version: 1 as const,
+    product: "Styxhold" as const,
+    synthetic: true as const,
     createdAt: new Date().toISOString(),
     requestId: request.id,
-    records,
     packHash,
+  };
+  // Sign the metadata together with the chain head, so editing createdAt,
+  // requestId or the synthetic label after signing also breaks verification.
+  const signature = cryptoSign(
+    null,
+    Buffer.from(canonical(meta)),
+    privateKey,
+  ).toString("base64");
+  return {
+    ...meta,
+    records,
     publicKeyJwk: publicKey.export({ format: "jwk" }) as Record<string, unknown>,
     signature,
   };
@@ -149,7 +158,18 @@ export function verifyEvidencePack(pack: EvidencePack): VerifyResult {
   const problems: string[] = [];
   let prevHash = "GENESIS";
   let chainOk = true;
-  for (const record of pack.records) {
+  const expectedTypes = ["request", "decision", "release"];
+  if (!Array.isArray(pack.records) || pack.records.length < 2 || pack.records.length > 3) {
+    chainOk = false;
+    problems.push("Evidence pack must contain request and decision records (plus release when present).");
+  }
+  (pack.records ?? []).forEach((record, i) => {
+    if (record.seq !== i || record.type !== expectedTypes[i]) {
+      chainOk = false;
+      problems.push(`Record ${i} is out of order or of the wrong type.`);
+    }
+  });
+  for (const record of pack.records ?? []) {
     if (record.prevHash !== prevHash) {
       chainOk = false;
       problems.push(`Record ${record.seq} (${record.type}) does not link to the previous record.`);
@@ -177,11 +197,20 @@ export function verifyEvidencePack(pack: EvidencePack): VerifyResult {
     });
     signatureOk = cryptoVerify(
       null,
-      Buffer.from(pack.packHash),
+      Buffer.from(
+        canonical({
+          version: pack.version,
+          product: pack.product,
+          synthetic: pack.synthetic,
+          createdAt: pack.createdAt,
+          requestId: pack.requestId,
+          packHash: pack.packHash,
+        }),
+      ),
       publicKey,
       Buffer.from(pack.signature, "base64"),
     );
-    if (!signatureOk) problems.push("Ed25519 signature does not verify against the pack hash.");
+    if (!signatureOk) problems.push("Ed25519 signature does not verify against the pack metadata and hash.");
   } catch {
     problems.push("Could not verify signature (malformed public key or signature).");
   }

@@ -37,6 +37,69 @@ function firstMatch(text: string, patterns: RegExp[]): string | undefined {
   return undefined;
 }
 
+function parseAmount(raw: string): { amount: number; currency: string } {
+  const patterns: { re: RegExp; currency?: string }[] = [
+    // A stated total beats subtotal/VAT lines elsewhere in the email.
+    { re: /\b(?:grand total|total(?: amount)?(?: due)?|amount due|balance due)\s*[:=]?\s*(₦|NGN|USD|EUR|GBP|\$|€|£)?\s*([\d,]+(?:\.\d+)?)\s*(million|thousand|m|k)?\b/i },
+    { re: /(₦|NGN|USD|EUR|GBP|\$|€|£)\s*([\d,]+(?:\.\d+)?)\s*(million|thousand|m|k)?\b/i },
+    { re: /\bamount\s*[:=]?\s*(₦|NGN|USD|EUR|GBP|\$|€|£)?\s*([\d,]+(?:\.\d+)?)\s*(million|thousand|m|k)?\b/i },
+    { re: /([\d,]{4,}(?:\.\d+)?)\s*(million|thousand)?\s*(?:naira|NGN)\b/i, currency: "NGN" },
+  ];
+  const symbolCurrency: Record<string, string> = {
+    "₦": "NGN", NGN: "NGN", USD: "USD", $: "USD", EUR: "EUR", "€": "EUR", GBP: "GBP", "£": "GBP",
+  };
+  for (const { re, currency } of patterns) {
+    const m = raw.match(re);
+    if (!m) continue;
+    // Suffix pattern has no currency group; the others capture it first.
+    const [curRaw, numRaw, multRaw] = currency ? [currency, m[1], m[2]] : [m[1], m[2], m[3]];
+    const base = Number(String(numRaw).replace(/,/g, ""));
+    if (!base) continue;
+    const mult = multRaw
+      ? /million|^m$/i.test(multRaw) ? 1_000_000 : 1_000
+      : 1;
+    return {
+      amount: Math.round(base * mult * 100) / 100,
+      currency: symbolCurrency[String(curRaw ?? "NGN").toUpperCase()] ?? "NGN",
+    };
+  }
+  return { amount: 0, currency: "NGN" };
+}
+
+function parseInvoiceNo(raw: string): string | undefined {
+  const patterns = [
+    /\binvoice\s*(?:no\.?|number|#)?\s*[:#]?\s*([A-Z]{1,4}-?\d{2,}|\d{3,})/gi,
+    /\binv\.?\s*(?:no\.?|number|#)?\s*[:#]?\s*([A-Z]{0,4}-?\d{2,})/gi,
+    /\b(INV-\d+|KP-\d+|SB-\d+)\b/g,
+  ];
+  for (const re of patterns) {
+    for (const m of raw.matchAll(re)) {
+      const candidate = m[1].toUpperCase();
+      // A PO/DN reference after the word "invoice" is not an invoice number.
+      if (/^(PO|DN)-?\d+$/.test(candidate)) continue;
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+function parseAccount(raw: string): string | undefined {
+  const labelled = raw.match(
+    /account\s*(?:number|no\.?)?\s*[:#]?\s*(\d[\d -]{8,}\d)/i,
+  );
+  const candidates = [
+    labelled?.[1],
+    raw.match(/\b(\d{4}[ -]\d{3}[ -]\d{3})\b/)?.[1],
+    raw.match(/\b(\d{10})\b/)?.[1],
+  ];
+  for (const c of candidates) {
+    if (!c) continue;
+    const digits = c.replace(/\D/g, "");
+    if (digits.length === 10) return digits;
+  }
+  return undefined;
+}
+
 /** Deterministic parser: regex extraction, no model, fully offline. */
 export function parseDeterministic(raw: string, id: string): IntakeResult {
   const notes: string[] = [];
@@ -45,37 +108,28 @@ export function parseDeterministic(raw: string, id: string): IntakeResult {
     firstMatch(raw, [/^subject:\s*(.+)$/im]) ?? lines[0] ?? "Pasted payment request";
   const senderEmail =
     firstMatch(raw, [/^from:\s*.*?([\w.+-]+@[\w-]+\.[\w.]+)/im, /([\w.+-]+@[\w-]+\.[\w.]+)/]) ??
-    "unknown@unknown.example";
-  if (senderEmail.startsWith("unknown@")) notes.push("No sender email found; desk will treat sender as unverified.");
+    "";
+  if (!senderEmail) notes.push("No sender email found; desk will treat sender as unverified and hold.");
 
-  const senderDomain = senderEmail.split("@")[1]?.toLowerCase() ?? "";
+  const senderDomain = senderEmail.split("@")[1]?.toLowerCase().replace(/\.+$/, "") ?? "";
+  const vendorFromDomain = Object.entries(VENDOR_DOMAINS).find(
+    ([domain]) => senderDomain === domain || senderDomain.endsWith("." + domain),
+  )?.[1];
   const vendorName =
-    VENDOR_DOMAINS[senderDomain] ??
+    vendorFromDomain ??
     KNOWN_VENDORS.find((v) => raw.toLowerCase().includes(v.toLowerCase())) ??
     firstMatch(raw, [/^vendor:\s*(.+)$/im, /^from:\s*([^<\n]+)</im]) ??
     "Unknown vendor";
   if (vendorName === "Unknown vendor") notes.push("Vendor not recognised; policy will hold as new vendor.");
 
-  const invoiceNo =
-    firstMatch(raw, [
-      /invoice\s*(?:no\.?|number|#)?\s*[:#]?\s*([A-Z]{1,4}-?\d{2,})/i,
-      /\b(INV-\d+|KP-\d+|SB-\d+)\b/,
-    ]) ?? "UNKNOWN";
+  const invoiceNo = parseInvoiceNo(raw) ?? "UNKNOWN";
   if (invoiceNo === "UNKNOWN") notes.push("No invoice number found.");
 
-  const amountRaw = firstMatch(raw, [
-    /(?:₦|NGN|naira)\s*([\d,]+(?:\.\d{2})?)/i,
-    /amount\s*[:=]?\s*(?:₦|NGN)?\s*([\d,]+(?:\.\d{2})?)/i,
-    /([\d,]{5,}(?:\.\d{2})?)\s*(?:naira|NGN)/i,
-  ]);
-  const amount = amountRaw ? Number(amountRaw.replace(/,/g, "")) : 0;
+  const { amount, currency } = parseAmount(raw);
   if (!amount) notes.push("No amount found; policy cannot approve a zero-amount request against a PO.");
+  if (currency !== "NGN") notes.push(`Amount is in ${currency}; desk purchase orders are NGN, so policy will hold.`);
 
-  const payToAccount =
-    firstMatch(raw, [
-      /account\s*(?:number|no\.?)?\s*[:#]?\s*(\d{10})/i,
-      /\b(\d{10})\b/,
-    ]) ?? "0000000000";
+  const payToAccount = parseAccount(raw) ?? "0000000000";
   if (payToAccount === "0000000000") notes.push("No 10-digit account number found.");
 
   const poId = firstMatch(raw, [/\b(PO-\d+)\b/i])?.toUpperCase();
@@ -93,7 +147,7 @@ export function parseDeterministic(raw: string, id: string): IntakeResult {
       vendorName,
       invoiceNo: invoiceNo.toUpperCase(),
       amount,
-      currency: "NGN",
+      currency,
       payToAccount,
       poId,
       deliveryNoteId,
