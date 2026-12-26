@@ -121,17 +121,29 @@ fully with none of them set. No key is ever committed or logged.
   roster (`PEOPLE` in `lib/data.ts`); production needs a real directory.
 - An unrelated (non-lookalike) sender domain **flags** a clean payment
   rather than holding it, by design.
+- **Release is stateless.** With no database, a valid release can be
+  re-derived repeatedly; nothing is persisted or single-use. Production
+  needs a ledger where release is a state transition. The app also has
+  no rate limiting of its own (platform limits only); API body sizes are
+  capped.
 
 ## Acceptance evidence (measured 2026-12-26)
 
-- `npm test` — **142/142 passed**: 16 core tests (policy, release/SoD,
+- `npm test` — **160/160 passed**: 16 core tests (policy, release/SoD,
   adversary, intake, evidence) + 126-scenario hardening batch
-  (`tests/scenarios.test.ts`).
+  (`tests/scenarios.test.ts`) + 18 stress regressions
+  (`tests/stress.test.ts`).
 - Scenario batch: **83/126 on first run → 126/126 after fixes**; 43 failures
   found and fixed across policy, intake, evidence and the evidence API.
   Categories, findings and fixes: [`docs/scenarios.md`](docs/scenarios.md).
 - Adversary suite: **12/12 attacks held, 3/3 controls correct, 0 false
   holds**, measured from runs of the real engine.
 - `npm run build` — production build succeeds.
+- Stress test (local production build, [`docs/stress-test.md`](docs/stress-test.md)):
+  ~42,000 requests across load/burst/sustained phases with 0 errors;
+  41 abuse probes found 9 pre-fix 500s, unbounded bodies, verify
+  amplification and an Infinity-amount client crash — all fixed, zero
+  500s after. 50 parallel same-person releases all refused; 50 tamper
+  variants all rejected; evidence packs verify across server restarts.
 - Live at https://styxhold.govmind.xyz, verified logged-out (home, intake
   attack held, evidence verify/tamper, favicon/OG).

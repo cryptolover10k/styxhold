@@ -220,5 +220,10 @@ export function maskAccount(acct: string): string {
 
 export function formatMoney(amount: number, currency = "NGN"): string {
   const symbol = currency === "NGN" ? "₦" : currency + " ";
+  // Guard: Infinity/NaN/null amounts must render as text, never crash the
+  // page (a 400-digit pasted amount used to reach here as null via JSON).
+  if (typeof amount !== "number" || !Number.isFinite(amount)) {
+    return symbol + "—";
+  }
   return symbol + amount.toLocaleString("en-NG");
 }

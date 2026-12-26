@@ -33,8 +33,9 @@ every payment, not just the suspicious ones.
 
 | Check | Result | Where |
 |---|---|---|
-| Full test suite (`npm test`) | **142/142 passed** | `tests/policy.test.ts` (16) + `tests/scenarios.test.ts` (126) |
+| Full test suite (`npm test`) | **160/160 passed** | `tests/policy.test.ts` (16) + `tests/scenarios.test.ts` (126) + `tests/stress.test.ts` (18) |
 | Scenario hardening batch | **126/126** after fixes (83/126 on first run — 43 failures found and fixed) | [`docs/scenarios.md`](docs/scenarios.md) |
+| Stress test (local prod build) | **~42,000 requests, 0 errors**; 41 abuse probes, 9 pre-fix 500s → 0 after fixes | [`docs/stress-test.md`](docs/stress-test.md) |
 | Adversary red-team suite | **12/12 attacks held, 3/3 legitimate controls correct, 0 false holds** | `lib/adversary.ts`, in-app scoreboard |
 | Production build (`npm run build`) | succeeds | Next.js, 3 API routes |
 | Live demo | logged-out home, intake attack held, evidence verify/tamper | https://styxhold.govmind.xyz |
@@ -99,8 +100,8 @@ refuses.
 
 ```bash
 npm install
-npm test        # 142 tests: policy, separation of duties, adversary,
-                # intake, evidence, 126-scenario hardening batch
+npm test        # 160 tests: policy, separation of duties, adversary,
+                # intake, evidence, 126 scenarios, 18 stress regressions
 npm run build
 npm run start   # http://localhost:3000
 ```
@@ -150,8 +151,9 @@ the deterministic parser runs and the demo is fully functional. See
   chrome; respects `prefers-reduced-motion`). The dark river gradient is
   ambient only — console panels stay solid so tables and traces remain
   fully legible.
-- `tests/` — 16 core tests + 126-scenario hardening batch
+- `tests/` — 16 core tests + 126-scenario hardening batch + 18 stress regressions
 - `docs/scenarios.md` — scenario categories, findings, fixes, before/after counts
+- `docs/stress-test.md` — load/abuse/concurrency record, bugs fixed, known ceilings
 - `SPEC.md` — full spec: agents, rules, judge journey, honest limits
 
 ## License

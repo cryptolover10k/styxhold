@@ -47,16 +47,27 @@ export interface VerifyResult {
   problems: string[];
 }
 
-/** Deterministic JSON: sorted keys at every level. */
-export function canonical(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
+/**
+ * Deterministic JSON: sorted keys at every level. Depth-capped: a pack
+ * payload nested thousands of levels deep (stress test, 2026-12-26) must
+ * fail verification cleanly, not overflow the stack.
+ */
+export function canonical(value: unknown, depth = 0): string {
+  if (depth > 32) throw new Error("value nested too deeply");
+  if (value === null || typeof value !== "object") {
+    const s = JSON.stringify(value);
+    return s === undefined ? "null" : s;
+  }
+  if (Array.isArray(value))
+    return "[" + value.map((v) => canonical(v, depth + 1)).join(",") + "]";
   const entries = Object.entries(value as Record<string, unknown>)
     .filter(([, v]) => v !== undefined)
     .sort(([a], [b]) => (a < b ? -1 : 1));
   return (
     "{" +
-    entries.map(([k, v]) => JSON.stringify(k) + ":" + canonical(v)).join(",") +
+    entries
+      .map(([k, v]) => JSON.stringify(k) + ":" + canonical(v, depth + 1))
+      .join(",") +
     "}"
   );
 }
@@ -71,14 +82,20 @@ function signingKeys() {
   if (cachedKeys) return cachedKeys;
   const envJwk = process.env.STYXHOLD_SIGNING_KEY_JWK;
   if (envJwk) {
-    const privateKey = createPrivateKey({
-      key: JSON.parse(envJwk),
-      format: "jwk",
-    });
-    cachedKeys = { privateKey, publicKey: createPublicKey(privateKey) };
-  } else {
-    cachedKeys = generateKeyPairSync("ed25519");
+    try {
+      const privateKey = createPrivateKey({
+        key: JSON.parse(envJwk),
+        format: "jwk",
+      });
+      cachedKeys = { privateKey, publicKey: createPublicKey(privateKey) };
+      return cachedKeys;
+    } catch {
+      // A malformed env key must not take the evidence endpoint down with
+      // 500s; fall back to an ephemeral per-process key (the documented
+      // demo behaviour) rather than failing every pack.
+    }
   }
+  cachedKeys = generateKeyPairSync("ed25519");
   return cachedKeys;
 }
 
@@ -154,43 +171,93 @@ export function createEvidencePack(
   };
 }
 
+/**
+ * Verify a pack. Defensive by design: the pack is attacker-controlled JSON,
+ * so wrong-typed records, null entries, oversized record lists and deeply
+ * nested payloads must report problems, never throw (stress test
+ * 2026-12-26: records="hello" and records=[null,null] crashed the route
+ * with 500s, and 20,000 records amplified into a 3.8MB problems response).
+ */
 export function verifyEvidencePack(pack: EvidencePack): VerifyResult {
   const problems: string[] = [];
+  const fail = (chainOk: boolean, signatureOk: boolean): VerifyResult => ({
+    ok: false,
+    chainOk,
+    signatureOk,
+    problems: problems.slice(0, 20),
+  });
+  if (!pack || typeof pack !== "object" || Array.isArray(pack)) {
+    problems.push("Evidence pack is malformed.");
+    return fail(false, false);
+  }
+  const expectedTypes = ["request", "decision", "release"];
+  if (
+    !Array.isArray(pack.records) ||
+    pack.records.length < 2 ||
+    pack.records.length > 3
+  ) {
+    problems.push(
+      "Evidence pack must contain request and decision records (plus release when present).",
+    );
+    return fail(false, false);
+  }
+
   let prevHash = "GENESIS";
   let chainOk = true;
-  const expectedTypes = ["request", "decision", "release"];
-  if (!Array.isArray(pack.records) || pack.records.length < 2 || pack.records.length > 3) {
-    chainOk = false;
-    problems.push("Evidence pack must contain request and decision records (plus release when present).");
-  }
-  (pack.records ?? []).forEach((record, i) => {
-    if (record.seq !== i || record.type !== expectedTypes[i]) {
+  pack.records.forEach((record, i) => {
+    if (
+      !record ||
+      typeof record !== "object" ||
+      record.seq !== i ||
+      record.type !== expectedTypes[i] ||
+      typeof record.prevHash !== "string" ||
+      typeof record.hash !== "string" ||
+      !record.payload ||
+      typeof record.payload !== "object" ||
+      Array.isArray(record.payload)
+    ) {
       chainOk = false;
-      problems.push(`Record ${i} is out of order or of the wrong type.`);
+      problems.push(`Record ${i} is malformed, out of order, or of the wrong type.`);
     }
   });
-  for (const record of pack.records ?? []) {
-    if (record.prevHash !== prevHash) {
-      chainOk = false;
-      problems.push(`Record ${record.seq} (${record.type}) does not link to the previous record.`);
+  if (chainOk) {
+    for (const record of pack.records) {
+      if (record.prevHash !== prevHash) {
+        chainOk = false;
+        problems.push(`Record ${record.seq} (${record.type}) does not link to the previous record.`);
+      }
+      let recomputed = "";
+      try {
+        recomputed = sha256(
+          record.prevHash +
+            canonical({ seq: record.seq, type: record.type, payload: record.payload }),
+        );
+      } catch {
+        chainOk = false;
+        problems.push(`Record ${record.seq} (${record.type}) payload is malformed.`);
+      }
+      if (recomputed && recomputed !== record.hash) {
+        chainOk = false;
+        problems.push(`Record ${record.seq} (${record.type}) hash mismatch — contents were altered after signing.`);
+      }
+      prevHash = record.hash;
     }
-    const recomputed = sha256(
-      record.prevHash +
-        canonical({ seq: record.seq, type: record.type, payload: record.payload }),
-    );
-    if (recomputed !== record.hash) {
+    if (pack.packHash !== prevHash) {
       chainOk = false;
-      problems.push(`Record ${record.seq} (${record.type}) hash mismatch — contents were altered after signing.`);
+      problems.push("Pack hash does not match the final record hash.");
     }
-    prevHash = record.hash;
-  }
-  if (pack.packHash !== prevHash) {
-    chainOk = false;
-    problems.push("Pack hash does not match the final record hash.");
   }
 
   let signatureOk = false;
   try {
+    if (
+      typeof pack.signature !== "string" ||
+      pack.signature.length > 512 ||
+      !pack.publicKeyJwk ||
+      typeof pack.publicKeyJwk !== "object"
+    ) {
+      throw new Error("malformed signature or key");
+    }
     const publicKey = createPublicKey({
       key: pack.publicKeyJwk as never,
       format: "jwk",
@@ -215,5 +282,10 @@ export function verifyEvidencePack(pack: EvidencePack): VerifyResult {
     problems.push("Could not verify signature (malformed public key or signature).");
   }
 
-  return { ok: chainOk && signatureOk, chainOk, signatureOk, problems };
+  return {
+    ok: chainOk && signatureOk,
+    chainOk,
+    signatureOk,
+    problems: problems.slice(0, 20),
+  };
 }

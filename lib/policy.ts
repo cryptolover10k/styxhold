@@ -78,6 +78,7 @@ function normAccount(s: string): string {
 
 /** Person identity for separation of duties: role suffix, case and spacing ignored. */
 function normPerson(s: string): string {
+  if (typeof s !== "string") return "";
   return s.replace(/\([^)]*\)/g, "").toLowerCase().replace(/\s+/g, " ").trim();
 }
 
@@ -138,11 +139,11 @@ export function evaluate(req: PaymentRequest, ctx: DeskContext): Decision {
       status: "hold",
       detail: `PO ${po.id} belongs to a different vendor than ${req.vendorName}.`,
     });
-  } else if (req.currency.trim().toUpperCase() !== "NGN") {
+  } else if ((req.currency ?? "").trim().toUpperCase() !== "NGN") {
     checks.push({
       rule: "Three-way match · amount",
       status: "hold",
-      detail: `Invoice is in ${req.currency.trim().toUpperCase() || "an unstated currency"}, but PO ${po.id} is an NGN purchase order. A currency mismatch never auto-approves.`,
+      detail: `Invoice is in ${(req.currency ?? "").trim().toUpperCase() || "an unstated currency"}, but PO ${po.id} is an NGN purchase order. A currency mismatch never auto-approves.`,
     });
   } else if (po.amount !== req.amount) {
     checks.push({

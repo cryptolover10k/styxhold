@@ -58,8 +58,14 @@ function parseAmount(raw: string): { amount: number; currency: string } {
     const mult = multRaw
       ? /million|^m$/i.test(multRaw) ? 1_000_000 : 1_000
       : 1;
+    const amount = Math.round(base * mult * 100) / 100;
+    // A several-hundred-digit "amount" parses to Infinity, which JSON
+    // serialises as null and crashes clients (stress test 2026-12-26).
+    // Anything beyond a sane payables ceiling is treated as unparsed,
+    // so policy holds it instead of approving nonsense.
+    if (!Number.isFinite(amount) || amount > 1e15) continue;
     return {
-      amount: Math.round(base * mult * 100) / 100,
+      amount,
       currency: symbolCurrency[String(curRaw ?? "NGN").toUpperCase()] ?? "NGN",
     };
   }
@@ -141,11 +147,13 @@ export function parseDeterministic(raw: string, id: string): IntakeResult {
     request: {
       id,
       requester: "Adaeze Okafor (AP clerk)",
-      senderEmail,
-      subject,
+      // Field caps: a pasted email must not inject kilometre-long vendor
+      // names/subjects into the queue UI or evidence packs.
+      senderEmail: senderEmail.slice(0, 320),
+      subject: subject.slice(0, 1000),
       body: raw,
-      vendorName,
-      invoiceNo: invoiceNo.toUpperCase(),
+      vendorName: vendorName.slice(0, 200),
+      invoiceNo: invoiceNo.toUpperCase().slice(0, 100),
       amount,
       currency,
       payToAccount,
@@ -218,9 +226,13 @@ export async function parseWithModel(
     const content = data.choices?.[0]?.message?.content ?? "";
     const jsonText = content.slice(content.indexOf("{"), content.lastIndexOf("}") + 1);
     const fields = JSON.parse(jsonText) as Record<string, unknown>;
-    const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+    const str = (v: unknown) =>
+      typeof v === "string" && v ? v.slice(0, 320) : undefined;
     const amount =
-      typeof fields.amount === "number" && fields.amount > 0
+      typeof fields.amount === "number" &&
+      Number.isFinite(fields.amount) &&
+      fields.amount > 0 &&
+      fields.amount <= 1e15
         ? fields.amount
         : fallback.request.amount;
     return {

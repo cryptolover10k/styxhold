@@ -188,7 +188,10 @@ export default function Page() {
                 </div>
               </section>
 
+              {/* key: release form/message state must reset per case, not
+                  leak from the previously selected request */}
               <Detail
+                key={selected.id}
                 request={selected}
                 decision={decision}
                 releaseRecord={releases[selected.id]}
@@ -208,6 +211,7 @@ export default function Page() {
                   The Verifier then decides — try the sample attack email.
                 </p>
                 <textarea
+                  aria-label="Invoice email to run through the desk"
                   value={intakeText}
                   onChange={(e) => setIntakeText(e.target.value)}
                   placeholder="Paste an invoice or payment-change email here…"
@@ -300,8 +304,11 @@ export default function Page() {
           </section>
         )}
 
+        {/* key on EvidencePanel: a generated pack belongs to one request;
+            never show the previous case's pack under a new heading */}
         {tab === "evidence" && (
           <EvidencePanel
+            key={selected.id}
             request={selected}
             decision={decision}
             releaseRecord={releases[selected.id]}
@@ -334,13 +341,20 @@ function Detail({
   onRelease: (rec: ReleaseRecord) => void;
   onEvidence: () => void;
 }) {
-  const vendor = VENDORS.find(
-    (v) => v.name.toLowerCase() === request.vendorName.toLowerCase(),
-  );
+  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const vendor = VENDORS.find((v) => norm(v.name) === norm(request.vendorName));
   const [verifier, setVerifier] = useState<string>(PEOPLE[1]);
   const [approver, setApprover] = useState<string>(PEOPLE[2]);
   const [releaseMsg, setReleaseMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const bankMismatch = vendor && vendor.bankAccount !== request.payToAccount;
+  // Same comparison the policy engine makes: digits-only account, bank name
+  // checked when stated. Raw string compare flagged spaced-but-legit
+  // account writing as a mismatch in the UI while policy approved it.
+  const digits = (s: string) => s.replace(/\D/g, "");
+  const bankMismatch =
+    vendor &&
+    (digits(vendor.bankAccount) !== digits(request.payToAccount) ||
+      (request.payToBankName !== undefined &&
+        norm(request.payToBankName) !== norm(vendor.bankName)));
 
   function attemptRelease() {
     const result = release(request, decision, verifier, approver);
@@ -463,16 +477,16 @@ function Detail({
             </h3>
             <div className="release-grid">
               <div>
-                <label className="field">Callback verified by</label>
-                <select value={verifier} onChange={(e) => setVerifier(e.target.value)} style={{ width: "100%" }}>
+                <label className="field" htmlFor="release-verifier">Callback verified by</label>
+                <select id="release-verifier" value={verifier} onChange={(e) => setVerifier(e.target.value)} style={{ width: "100%" }}>
                   {PEOPLE.map((p) => (
                     <option key={p} value={p}>{p}</option>
                   ))}
                 </select>
               </div>
               <div>
-                <label className="field">Second approver</label>
-                <select value={approver} onChange={(e) => setApprover(e.target.value)} style={{ width: "100%" }}>
+                <label className="field" htmlFor="release-approver">Second approver</label>
+                <select id="release-approver" value={approver} onChange={(e) => setApprover(e.target.value)} style={{ width: "100%" }}>
                   {PEOPLE.map((p) => (
                     <option key={p} value={p}>{p}</option>
                   ))}
@@ -511,31 +525,48 @@ function EvidencePanel({
   const [pack, setPack] = useState<EvidencePack | null>(null);
   const [verify, setVerify] = useState<VerifyResult | null>(null);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   async function generate() {
     setBusy(true);
     setVerify(null);
+    setError(null);
     try {
       const res = await fetch("/api/evidence", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ request, decision, release: releaseRecord }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.pack) {
+        setError(data?.error ?? "Evidence generation failed — is the server running?");
+        return;
+      }
       setPack(data.pack);
+    } catch {
+      setError("Evidence request failed — is the server running?");
     } finally {
       setBusy(false);
     }
   }
 
   async function runVerify(p: EvidencePack) {
-    const res = await fetch("/api/evidence/verify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pack: p }),
-    });
-    const data = await res.json();
-    setVerify(data.result);
+    setError(null);
+    try {
+      const res = await fetch("/api/evidence/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pack: p }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.result) {
+        setError(data?.error ?? "Verification request failed.");
+        return;
+      }
+      setVerify(data.result);
+    } catch {
+      setError("Verification request failed — is the server running?");
+    }
   }
 
   function tamper() {
@@ -573,6 +604,7 @@ function EvidencePanel({
             </>
           )}
         </div>
+        {error && <div className="notice error">{error}</div>}
 
         {pack && (
           <>

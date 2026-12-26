@@ -403,13 +403,15 @@ export default function CinematicGradientBackground({
       gl.viewport(0, 0, canvas.width, canvas.height);
     };
     resize();
-    window.addEventListener("resize", resize);
 
     let raf = 0;
     let lastTs: number | null = null;
     let lastPct = -1;
     const frame = (ts: number) => {
-      raf = requestAnimationFrame(frame);
+      // Reduced motion: draw one static frame and stop — a full-screen
+      // WebGL redraw at 60fps forever is wasted GPU/battery (stress test
+      // 2026-12-26). Resize re-arms a single frame via onResize below.
+      if (!s.reduced) raf = requestAnimationFrame(frame);
       if (lastTs === null) lastTs = ts;
       const dt = Math.min((ts - lastTs) / 1000, 0.1);
       lastTs = ts;
@@ -458,10 +460,15 @@ export default function CinematicGradientBackground({
       gl.uniform1f(U.uTime, s.reduced ? 0 : ts / 1000);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     };
+    const onResize = () => {
+      resize();
+      if (s.reduced) raf = requestAnimationFrame(frame);
+    };
+    window.addEventListener("resize", onResize);
     raf = requestAnimationFrame(frame);
     return () => {
       cancelAnimationFrame(raf);
-      window.removeEventListener("resize", resize);
+      window.removeEventListener("resize", onResize);
     };
   }, [advance, showcase]);
 
