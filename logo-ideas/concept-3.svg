@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 84" width="340" height="84">
+  <title>Styxhold — Charon's Obol (Tokyo Midnight)</title>
+  <defs><linearGradient id="grad3" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#F4E6D2"/><stop offset="0.38" stop-color="#E59654"/><stop offset="0.72" stop-color="#1F6E6A"/><stop offset="1" stop-color="#0A1114"/></linearGradient></defs>
+  <g transform="translate(10,10)"><circle cx="32" cy="32" r="24" fill="url(#grad3)"/><circle cx="32" cy="32" r="18.5" fill="none" stroke="#FFFFFF" stroke-width="2" opacity="0.55"/><path d="M40 22 C36 18, 27 19, 25.5 24 C24 29, 29 30.5, 33 31.5 C37 32.5, 40 34, 38.5 39 C37 44, 28 45, 24 41" fill="none" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/></g>
+  <text x="88" y="44" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="34" font-weight="650" letter-spacing="-0.5" fill="#0B1B2A">Styxhold</text>
+  <text x="89" y="66" font-family="Inter, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="11.5" font-weight="600" letter-spacing="4.5" fill="#5A6B7A">PAYABLES VIGIL</text>
+</svg>
