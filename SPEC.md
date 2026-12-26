@@ -8,8 +8,8 @@ a change request holds the payment until it is re-verified by callback to
 the number already on file.
 
 Built solo by Christian John (GovMind) for the Zyrelyx Global AI Hackathon
-(Devpost, deadline Thu 2026-12-31 16:15 Lagos). Phase 1 is a local build for
-look approval — not yet deployed or submitted.
+(Devpost, deadline Thu 2026-12-31 16:15 Lagos). Live at
+https://styxhold.govmind.xyz (deployed 2026-12-26); not yet submitted.
 
 ## The problem
 

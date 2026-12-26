@@ -7,6 +7,8 @@
 
 **The accounts-payable agent desk that refuses to pay the wrong account.**
 
+Live demo: https://styxhold.govmind.xyz — no sign-in, no keys needed.
+
 In Greek myth, an oath sworn on the River Styx was unbreakable — even for
 gods. In Styxhold, a vendor's bank details on file are that oath: a change
 request holds the payment until it is re-verified by callback to the number
@@ -66,3 +68,7 @@ suite, acceptance evidence, and honest limits. Core code:
   chrome; respects `prefers-reduced-motion`). The dark river gradient is
   ambient only — console panels stay solid so tables and traces remain
   fully legible.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
