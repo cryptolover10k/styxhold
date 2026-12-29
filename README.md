@@ -58,6 +58,17 @@ Hackathon. Solo voice throughout: where this README says "I", it means me.
 
 ![Styxhold payment queue with a held bank-change case](shots/styxhold-queue.png)
 
+### Who it's for
+
+Styxhold is built for the people who release vendor payments and carry the loss when one goes to the wrong account:
+
+- **Finance and accounts-payable teams** at companies that pay vendors by bank transfer — especially where one person can update bank details and release payment, which is exactly the gap BEC exploits.
+- **Founders and operations leads at small companies** who approve payments from email threads and cannot afford a full AP department or a fraud loss.
+- **Controllers and auditors** who need proof of who verified what, when — every Styxhold decision produces a signed evidence pack instead of a forwarded email chain.
+- **Companies adding AI agents to finance workflows** who need the agent to parse and draft without ever being able to approve money movement.
+
+It is not a bank, an ERP, or a payment rail: Styxhold sits in front of the payment as the control desk that approves, holds, or refuses — the money still moves through the company's existing bank.
+
 ### What only Styxhold does
 
 - **The model can never approve a payment.** Five agents run the desk, but
